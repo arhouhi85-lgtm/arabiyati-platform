@@ -7,17 +7,22 @@
 //  التدفّق:
 //  1) اختيار "أستاذ" أو "تلميذ"
 //  2) التلميذ: الاسم + رمز الفصل فقط
-//     الأستاذ: الاسم + رقم سرّي من 4 أرقام (يُنشأ تلقائياً أول مرّة)
+//     الأستاذ: الاسم + رقم سرّي من 4 أرقام (حسابه تنشئه الإدارة)
 //  3) استدعاء /api/auth/login الذي يبني جلسة Supabase حقيقية
 //  4) تفعيل الجلسة في المتصفّح عبر supabase.auth.setSession
 //     ثم التوجيه للوحة المناسبة — كل الصفحات الأخرى تعمل بلا تعديل
+//
+//  التلميذ الذي لا مستوى له يُسأل عنه مرّة واحدة.
+//  الأساتذة الجدد والحسابات القديمة يدخلون بالبريد من شاشة "email".
 // ============================================================
 import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { BRAND, GRADIENTS } from '@/lib/brand'
 
-type Choice = null | 'teacher' | 'student'
+type Choice = null | 'teacher' | 'student' | 'email'
+
+const GRADES = ['الأولى', 'الثانية', 'الثالثة', 'الرابعة', 'الخامسة', 'السادسة']
 
 export default function LoginPage() {
   const router = useRouter()
@@ -25,6 +30,10 @@ export default function LoginPage() {
   const [name, setName] = useState('')
   const [classCode, setClassCode] = useState('')
   const [pin, setPin] = useState('')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [askGrade, setAskGrade] = useState<null | 'new' | 'existing'>(null)
+  const [gradeLevel, setGradeLevel] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
@@ -33,7 +42,52 @@ export default function LoginPage() {
     setName('')
     setClassCode('')
     setPin('')
+    setEmail('')
+    setPassword('')
+    setAskGrade(null)
+    setGradeLevel('')
     setError('')
+  }
+
+  // ---------- الدخول بالبريد وكلمة المرور ----------
+  const handleEmailLogin = async () => {
+    setError('')
+    if (!email.trim() || !password) {
+      setError('الرجاء إدخال البريد الإلكتروني وكلمة المرور')
+      return
+    }
+
+    setLoading(true)
+    try {
+      const { data, error: signInErr } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      })
+      if (signInErr) {
+        setError(
+          signInErr.code === 'invalid_credentials'
+            ? 'البريد الإلكتروني أو كلمة المرور غير صحيحة'
+            : signInErr.code === 'email_not_confirmed'
+              ? 'يجب تأكيد بريدك الإلكتروني أولاً من الرسالة التي وصلتك'
+              : 'تعذّر تسجيل الدخول، حاول مجدداً بعد لحظات'
+        )
+        setLoading(false)
+        return
+      }
+
+      const { data: profile } = await supabase
+        .from('users').select('role').eq('id', data.user.id).single()
+      if (!profile) {
+        await supabase.auth.signOut()
+        setError('تعذّر تحميل حسابك، حاول مجدداً بعد لحظات')
+        setLoading(false)
+        return
+      }
+      router.push(profile.role === 'teacher' ? '/dashboard/teacher' : '/dashboard/student')
+    } catch {
+      setError('تعذّر الاتصال بالخادم، تحقّق من اتصالك بالإنترنت')
+      setLoading(false)
+    }
   }
 
   const handleSubmit = async () => {
@@ -51,6 +105,10 @@ export default function LoginPage() {
       setError('الرقم السرّي يجب أن يكون 4 أرقام فقط')
       return
     }
+    if (choice === 'student' && askGrade && !gradeLevel) {
+      setError('الرجاء اختيار مستواك الدراسي')
+      return
+    }
 
     setLoading(true)
     try {
@@ -59,14 +117,22 @@ export default function LoginPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           choice === 'student'
-            ? { role: 'student', name: name.trim(), classCode: classCode.trim() }
+            ? { role: 'student', name: name.trim(), classCode: classCode.trim(), gradeLevel }
             : { role: 'teacher', name: name.trim(), pin: pin.trim() }
         ),
       })
       const data = await res.json()
 
       if (!res.ok) {
+        // حساب قديم: ننقله لشاشة البريد مع إبقاء الرسالة ظاهرة
+        if (data.code === 'legacy') setChoice('email')
         setError(data.error || 'حدث خطأ، حاول مجدداً')
+        setLoading(false)
+        return
+      }
+
+      if (data.needsGrade) {
+        setAskGrade(data.isNew ? 'new' : 'existing')
         setLoading(false)
         return
       }
@@ -170,6 +236,23 @@ export default function LoginPage() {
             >
               📚 تلميذ(ة)
             </button>
+
+            <button
+              type="button"
+              onClick={() => setChoice('email')}
+              style={{
+                display: 'block',
+                margin: '20px auto 0',
+                background: 'none',
+                border: 'none',
+                color: BRAND.navy,
+                fontSize: '14px',
+                textDecoration: 'underline',
+                cursor: 'pointer',
+              }}
+            >
+              الدخول بالبريد الإلكتروني
+            </button>
           </>
         )}
 
@@ -209,8 +292,8 @@ export default function LoginPage() {
             />
 
             <p style={{ fontSize: '13px', color: '#6b7280', marginBottom: '18px', lineHeight: 1.6 }}>
-              أوّل مرّة تدخل فيها باسمك، سيُسجَّل هذا الرقم كرمزك السرّي
-              تلقائياً — احفظه جيّداً، لأنك ستحتاجه في كل مرّة.
+              حسابات الأساتذة تُنشئها إدارة المنصة. إن كان حسابك بالبريد
+              الإلكتروني فارجع واختر «الدخول بالبريد الإلكتروني».
             </p>
 
             <SubmitButton loading={loading} onClick={handleSubmit} />
@@ -239,7 +322,7 @@ export default function LoginPage() {
               type="text"
               placeholder="الاسم الكامل"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => { setName(e.target.value); setAskGrade(null) }}
               style={inputStyle}
             />
 
@@ -247,12 +330,77 @@ export default function LoginPage() {
               type="text"
               placeholder="رمز الفصل (من أستاذك)"
               value={classCode}
-              onChange={(e) => setClassCode(e.target.value.toUpperCase())}
+              onChange={(e) => { setClassCode(e.target.value.toUpperCase()); setAskGrade(null) }}
               maxLength={6}
               style={{ ...inputStyle, letterSpacing: '2px', textAlign: 'center', fontWeight: 'bold', marginBottom: '20px' }}
             />
 
+            {askGrade && (
+              <>
+                <p style={{ fontSize: '14px', color: BRAND.navy, marginBottom: '10px', lineHeight: 1.7 }}>
+                  {askGrade === 'new'
+                    ? `مرحباً ${name.trim()}! هذه أوّل مرّة تدخل فيها بهذا الاسم. إن كان الاسم صحيحاً فاختر مستواك، وإلا فصحّحه.`
+                    : 'اختر مستواك الدراسي لإكمال حسابك.'}
+                </p>
+                <select
+                  aria-label="المستوى الدراسي"
+                  value={gradeLevel}
+                  onChange={(e) => setGradeLevel(e.target.value)}
+                  style={{ ...inputStyle, marginBottom: '20px' }}
+                >
+                  <option value="">اختر المستوى</option>
+                  {GRADES.map((g, n) => (
+                    <option key={g} value={String(n + 1)}>السنة {g} ابتدائي</option>
+                  ))}
+                </select>
+              </>
+            )}
+
             <SubmitButton loading={loading} onClick={handleSubmit} />
+            <BackLink onClick={reset} />
+          </>
+        )}
+
+        {/* ---------- شاشة الدخول بالبريد ---------- */}
+        {choice === 'email' && (
+          <>
+            <h1
+              style={{
+                color: BRAND.navy,
+                fontSize: '20px',
+                fontWeight: 'bold',
+                textAlign: 'center',
+                marginBottom: '18px',
+              }}
+            >
+              ✉️ الدخول بالبريد الإلكتروني
+            </h1>
+
+            {error && <ErrorBox text={error} />}
+
+            <input
+              type="email"
+              autoComplete="email"
+              placeholder="البريد الإلكتروني"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              style={inputStyle}
+            />
+
+            <input
+              type="password"
+              autoComplete="current-password"
+              placeholder="كلمة المرور"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              style={inputStyle}
+            />
+
+            <p style={{ textAlign: 'center', marginBottom: '18px', fontSize: '14px' }}>
+              <a href="/auth/forgot-password" style={{ color: BRAND.navy }}>نسيت كلمة المرور؟</a>
+            </p>
+
+            <SubmitButton loading={loading} onClick={handleEmailLogin} />
             <BackLink onClick={reset} />
           </>
         )}
