@@ -11,7 +11,6 @@ export default function StudentDashboard() {
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState('overview')
   const [userName, setUserName] = useState('')
-  const [userId, setUserId] = useState('')
   const [classId, setClassId] = useState<number|null>(null)
   const [className, setClassName] = useState('')
   const [showJoinModal, setShowJoinModal] = useState(false)
@@ -50,7 +49,6 @@ export default function StudentDashboard() {
   const loadData = async () => {
     const { data: { session } } = await supabase.auth.getSession()
     if (!session?.user) { setLoading(false); return }
-    setUserId(session.user.id)
 
     const { data: userData } = await supabase
       .from('users').select('name, class_id, role').eq('id', session.user.id).single()
@@ -82,13 +80,19 @@ export default function StudentDashboard() {
     if (!joinCode.trim()) return
     setJoining(true)
 
-    // ⚠️ لا نقرأ من جدول classes مباشرة، لأن سياسات RLS تسمح فقط
-    // للأستاذ صاحب الفصل بقراءته. نستعمل بدل ذلك دالة آمنة
-    // (security definer) مهمتها الوحيدة إيجاد الفصل من رمزه.
+    // التلميذ لا يستطيع تعديل class_id بنفسه: دالة join_class في القاعدة
+    // تتحقّق من الرمز ثم تضمّه إلى الفصل.
     const { data: foundClassId, error: rpcError } = await supabase
-      .rpc('find_class_by_code', { code: joinCode.trim() })
+      .rpc('join_class', { p_code: joinCode.trim() })
 
-    if (rpcError || !foundClassId || foundClassId.length === 0) {
+    if (rpcError) {
+      setJoinError(rpcError.message.includes('too many')
+        ? 'محاولات كثيرة. حاول مجدداً بعد 15 دقيقة'
+        : 'تعذّر الانضمام إلى الفصل، حاول مجدداً بعد لحظات')
+      setJoining(false)
+      return
+    }
+    if (!foundClassId || foundClassId.length === 0) {
       setJoinError('رمز الفصل غير صحيح. تحقق منه مع أستاذك')
       setJoining(false)
       return
@@ -97,7 +101,6 @@ export default function StudentDashboard() {
     const foundId = foundClassId[0].class_id
     const foundName = foundClassId[0].class_name
 
-    await supabase.from('users').update({ class_id: foundId }).eq('id', userId)
     setClassId(foundId)
     setClassName(foundName || 'فصلي')
 
