@@ -26,7 +26,6 @@ export default function SignupPage() {
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState('student')
   const [gradeLevel, setGradeLevel] = useState('1')
   const [classCode, setClassCode] = useState('')
   const [error, setError] = useState('')
@@ -54,8 +53,7 @@ export default function SignupPage() {
     }
 
     // ---------- التحقّق من رمز الفصل (إن أدخله التلميذ) ----------
-    let classId = null
-    if (role === 'student' && classCode.trim()) {
+    if (classCode.trim()) {
       const { data: foundClassId, error: rpcError } = await supabase
         .rpc('find_class_by_code', { code: classCode.trim() })
 
@@ -64,7 +62,6 @@ export default function SignupPage() {
         setLoading(false)
         return
       }
-      classId = foundClassId[0].class_id
     }
 
     // ---------- إنشاء حساب المصادقة ----------
@@ -96,13 +93,12 @@ export default function SignupPage() {
       return
     }
 
-    // ---------- حفظ الملف الشخصي (الاسم/الدور/الفصل) ----------
+    // ---------- حفظ الملف الشخصي: التسجيل الذاتي للتلاميذ فقط ----------
     const { error: profileError } = await supabase.from('users').insert({
       id: data.user.id,
       name: name,
-      role: role,
-      grade_level: role === 'student' ? gradeLevel : null,
-      class_id: classId
+      role: 'student',
+      grade_level: gradeLevel
     })
     // لا نتابع أبداً إن فشل حفظ الملف الشخصي (حتى لا يبقى حساب بلا دور)
     if (profileError) {
@@ -112,12 +108,15 @@ export default function SignupPage() {
       return
     }
 
-    setLoading(false)
-    if (role === 'teacher') {
-      router.push('/dashboard/teacher')
-    } else {
-      router.push('/dashboard/student')
+    // الانضمام بالرمز بعد إنشاء الملف. إن تعذّر، يبقى الحساب سليماً
+    // ويستطيع التلميذ إدخال الرمز من لوحته.
+    if (classCode.trim()) {
+      const { error: joinError } = await supabase.rpc('join_class', { p_code: classCode.trim() })
+      if (joinError) console.error('join_class failed:', joinError)
     }
+
+    setLoading(false)
+    router.push('/dashboard/student')
   }
 
   const gradeLevels = [
@@ -136,7 +135,7 @@ export default function SignupPage() {
           <img src="/images/logo-mark.png" alt="عربيتي" style={{height:"64px",objectFit:"contain",marginBottom:"8px"}}/>
         </div>
         <h1 style={{color:BRAND.navy,fontSize:"24px",fontWeight:"bold",textAlign:"center",marginBottom:"24px"}}>
-          إنشاء حساب جديد
+          إنشاء حساب تلميذ
         </h1>
 
         {error && (
@@ -169,17 +168,6 @@ export default function SignupPage() {
           style={{width:"100%",padding:"12px",borderRadius:"8px",border:"2px solid #e5e7eb",marginBottom:"12px",fontSize:"16px",boxSizing:"border-box"}}
         />
 
-        <select
-          value={role}
-          onChange={(e) => setRole(e.target.value)}
-          style={{width:"100%",padding:"12px",borderRadius:"8px",border:"2px solid #e5e7eb",marginBottom:"12px",fontSize:"16px",boxSizing:"border-box"}}
-        >
-          <option value="student">تلميذ</option>
-          <option value="teacher">أستاذ</option>
-        </select>
-
-        {role === 'student' && (
-          <>
             <select
               value={gradeLevel}
               onChange={(e) => setGradeLevel(e.target.value)}
@@ -198,8 +186,6 @@ export default function SignupPage() {
               maxLength={6}
               style={{width:"100%",padding:"12px",borderRadius:"8px",border:"2px solid #e5e7eb",marginBottom:"20px",fontSize:"16px",boxSizing:"border-box",letterSpacing:"2px",textAlign:"center",fontWeight:"bold"}}
             />
-          </>
-        )}
 
         <button
           onClick={handleSignup}
